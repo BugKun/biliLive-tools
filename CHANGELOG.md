@@ -1,3 +1,36 @@
+# Next
+
+## 优化
+
+- 播放器：优化播放体验 [#613](https://github.com/renmu123/biliLive-tools/pull/613)、[#614](https://github.com/renmu123/biliLive-tools/pull/614)
+- 任务队列：增加“取消全部”功能
+
+## 其他
+
+- 依赖升级：electron->45.4.1,better-sqlite3->13.2.0,font-ls->0.6.8
+
+# 4.2.0(2026.11.20)
+
+## 功能
+
+- 同步：新增夸克同步 [#606](https://github.com/renmu123/biliLive-tools/pull/606)
+- 录制：监控室模式 [#611](https://github.com/renmu123/biliLive-tools/pull/611)
+
+## 优化
+
+- 看板：优化剩余磁盘容量的UI显示
+- 优化资源管理器的记忆路径
+- 录制：“显示字段”中的标题也会对卡片模式生效
+- 录制：录制详情UI优化 [#612](https://github.com/renmu123/biliLive-tools/pull/612)
+- 录制：B站录制获取主播名增加额外fallback
+- 录制：web支持打开录制文件夹到文件浏览器
+
+## Bug修复
+
+- 录制：修复主播详情仅能显示第一个的bug [#604](https://github.com/renmu123/biliLive-tools/issues/604)
+- 修复部分配置项删除时点击取消仍会生效的bug
+- 修复录制部分选项不会实时生效的bug [#607](https://github.com/renmu123/biliLive-tools/pull/607)
+
 # 4.1.0(2026.11.8)
 
 ## 功能
