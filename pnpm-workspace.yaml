@@ -29,6 +29,8 @@ overrides:
 blockExoticSubdeps: false
 
 allowBuilds:
+  # CPU 原生库已随包提供，跳过安装脚本的额外 CUDA 下载。
+  onnxruntime-node: false
   better-sqlite3: true
   bufferutil: true
   electron: true
@@ -51,7 +53,7 @@ minimumReleaseAgeExclude:
   - electron-builder
   - electron@42.5.0
   - "@renmu/node-shazam@2.0.4"
-  - "@renmu/bili-api@2.15.2"
+  - "@renmu/bili-api"
   - "@napi-rs/canvas-android-arm64@1.0.9"
   - "@napi-rs/canvas-darwin-arm64@1.0.9"
   - "@napi-rs/canvas-darwin-x64@1.0.9"
