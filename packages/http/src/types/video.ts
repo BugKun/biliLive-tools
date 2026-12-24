@@ -10,7 +10,13 @@ export type VideoAPI = {
       videoId: string;
       title: string;
       resolutions: { label: string; value: string }[];
-      parts: { name: string; partId: string; isEditing: boolean; extra?: Record<string, any> }[];
+      parts: {
+        name: string;
+        partId: string;
+        isEditing: boolean;
+        subtitles?: { label: string; value: string }[];
+        extra?: Record<string, any>;
+      }[];
       extra?: Record<string, any>;
     };
   };
@@ -25,12 +31,16 @@ export type VideoAPI = {
       danmu: "none" | "xml";
       override: boolean;
       onlyAudio?: boolean;
+      subtitleLang?: string;
       onlyDanmu?: boolean;
     };
   };
   SubList: {
     Args: {};
     Resp: ReturnType<(typeof videoSub)["list"]>;
+  };
+  SubStatus: {
+    Resp: ReturnType<(typeof videoSub)["getStatus"]>;
   };
   SubAdd: {
     Args: Parameters<(typeof videoSub)["add"]>[0];

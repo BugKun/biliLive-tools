@@ -8,6 +8,8 @@ const requester = axios.create({
   timeout: 10e3,
   // 通过 HTTP_PROXY / HTTPS_PROXY 环境变量走代理
   headers: {
+    Referer: "https://live.bilibili.com/",
+    Origin: "https://live.bilibili.com",
     "User-Agent":
       "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
   },

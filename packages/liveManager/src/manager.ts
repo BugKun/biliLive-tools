@@ -81,9 +81,8 @@ export const RECORDER_LIMITS = {
   timelineLimit: { default: 40, min: 5, max: 200 },
   /** 单位：秒 */
   shortRecordingThreshold: { default: 12, min: 1, max: 300 },
-  shortRecordingRetryCount: { default: 2, min: 1, max: 10 },
+  shortRecordingRetryCount: { default: 4, min: 1, max: 10 },
 } as const;
-
 const SHORT_RECORDING_REASON_BLACKLIST = new Set([
   "manual stop",
   "remove recorder",
@@ -468,7 +467,13 @@ export function createRecorderManager<
       recorder.on("videoFileCreated", ({ filename, cover, rawFilename }) => {
         if (recorder.saveCover && recorder?.liveInfo?.cover) {
           const coverPath = replaceExtName(filename, ".jpg");
-          downloadImage(cover ?? recorder?.liveInfo?.cover, coverPath);
+          downloadImage(cover ?? recorder?.liveInfo?.cover, coverPath).catch((error) => {
+            this.emit("RecorderDebugLog", {
+              recorder,
+              type: "common",
+              text: `保存封面失败：${error.message}`,
+            });
+          });
         }
         recorder.appendTimeline?.({
           startTime: Date.now(),
@@ -547,7 +552,8 @@ export function createRecorderManager<
         if (
           manager.recordRetryImmediately &&
           recorder?.liveInfo?.liveId &&
-          reason !== "manual stop"
+          reason !== "manual stop" &&
+          reason !== "remove recorder"
         ) {
           const key = `${recorder.channelId}-${recorder.liveInfo?.liveId}`;
           const recordStartTime = recorder.liveInfo?.recordStartTime.getTime() ?? 0;
@@ -555,7 +561,7 @@ export function createRecorderManager<
           // 录制时间差在一分钟以上
           if (recordStopTime - recordStartTime < 60 * 1000) return;
 
-          if (retryCountObj[key] > maxRetryCount) return;
+          if (retryCountObj[key] >= maxRetryCount) return;
           if (!retryCountObj[key]) {
             retryCountObj[key] = 0;
           }
@@ -649,7 +655,7 @@ export function createRecorderManager<
       if (recorder == null) return;
       if (recorder.recordHandle != null) return;
       // 如果手动开启且需要判断限制时间，再时间限制内时，就不启动录制
-      if (!ignoreDataLimit && isBetweenTimeRange(recorder.handleTime)) return;
+      if (!ignoreDataLimit && !isBetweenTimeRange(recorder.handleTime)) return;
 
       await recorder.checkLiveStatusAndRecord({
         getSavePath(data) {

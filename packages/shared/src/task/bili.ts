@@ -1,8 +1,10 @@
 import path from "node:path";
 import fs from "fs-extra";
 import axios from "axios";
+import pLimit from "p-limit";
 
 import { Client, TvQrcodeLogin, WebQrcodeLogin, WebVideoUploader, utils } from "@renmu/bili-api";
+import { getRoomIdFromURL, resolveShortURL } from "@bililive-tools/bilibili-recorder/url.js";
 import { parseBiliCookie } from "../biliLogin.js";
 import M3U8Downloader from "@renmu/m3u8-downloader";
 import { appConfig } from "../config.js";
@@ -18,9 +20,17 @@ import {
   BilibiliLiveDownloadVideoTask,
 } from "./task.js";
 import log from "../utils/log.js";
-import { sleep, encrypt, decrypt, getTempPath, trashItem, uuid } from "../utils/index.js";
+import {
+  sleep,
+  encrypt,
+  decrypt,
+  getTempPath,
+  replaceExtName,
+  trashItem,
+  uuid,
+} from "../utils/index.js";
 import { sendNotify } from "../notify.js";
-import { getBinPath, pasrseMetadata } from "./video.js";
+import { getBinPath, pasrseMetadata, promiseTask } from "./video.js";
 import {
   formatTitle,
   formatSeasonTitle,
@@ -31,6 +41,7 @@ import {
 
 import type { BiliupConfig, BiliUser, AppConfig as AppConfigType } from "@biliLive-tools/types";
 import type { MediaOptions, DescV2 } from "@renmu/bili-api/dist/types/index.js";
+import type { WebCredential } from "@renmu/bili-api";
 import type { Item as MediaItem } from "./BiliCheckQueue.js";
 
 type ClientInstance = InstanceType<typeof Client>;
@@ -139,10 +150,10 @@ async function createClient(uid?: number) {
     }
     await client.setAuth({ ...user.cookie, ...ticketCookie }, user.mid, user.accessToken);
 
-    console.log(`已使用用户 ${user.name}(${user.mid}) 的cookie创建client`, {
-      ...user.cookie,
-      ...ticketCookie,
-    });
+    // console.log(`已使用用户 ${user.name}(${user.mid}) 的cookie创建client`, {
+    //   ...user.cookie,
+    //   ...ticketCookie,
+    // });
     return client;
   } else {
     log.error("用户不存在", mid);
@@ -214,9 +225,9 @@ async function searchTopic(keyword: string, uid: number) {
   });
 }
 
-async function getUserInfo(uid: number) {
-  const client = await createClient(uid);
-  return client.user.getUserInfo(uid);
+async function getUserInfo(mid: number) {
+  const client = await createClient();
+  return client.user.getUserInfo(mid);
 }
 
 async function getMyInfo(uid: number) {
@@ -230,14 +241,57 @@ function login() {
   return web.login();
 }
 
-async function getArchiveDetail(bvid: string, uid?: number) {
+async function getArchiveDetail(videoId: string, uid?: number) {
   const client = await createClient(uid);
-  return client.video.detail({ bvid });
+  return client.video.detail(
+    /^av\d+$/.test(videoId) ? { aid: Number(videoId.slice(2)) } : { bvid: videoId },
+  );
+}
+
+async function getSeriesInfo(seriesId: number) {
+  const client = await createClient();
+  return client.user.getSeriesInfo({ series_id: seriesId });
+}
+
+async function getSeriesVideos(params: Parameters<ClientInstance["user"]["getSeriesVideos"]>[0]) {
+  const client = await createClient();
+  return client.user.getSeriesVideos(params);
+}
+
+async function getSeasons(params: Parameters<ClientInstance["user"]["getSeasons"]>[0]) {
+  const client = await createClient();
+  return client.user.getSeasons(params);
 }
 
 async function getPlayUrl(bvid: string, cid: number, uid?: number) {
   const client = await createClient(uid);
   return client.video.playurl({ bvid, cid, fnval: 16 | 4048, fourk: 1 });
+}
+
+async function getVideoSubtitles(bvid: string, cids: number[], uid?: number) {
+  const client = await createClient(uid);
+  const subtitles = new Map<number, { label: string; value: string }[]>();
+  if (!client.auth.cookie) return subtitles;
+
+  const video = client.video;
+  const limit = pLimit(3);
+  await Promise.all(
+    cids.map((cid) =>
+      limit(async () => {
+        try {
+          const info = await video.playerInfo({ bvid, cid });
+          const tracks = info.subtitle?.subtitles ?? [];
+          subtitles.set(
+            cid,
+            tracks.map(({ lan, lan_doc }) => ({ label: lan_doc || lan, value: lan })),
+          );
+        } catch (error) {
+          log.warn(`获取字幕列表失败：${bvid} / ${cid}`, error);
+        }
+      }),
+    ),
+  );
+  return subtitles;
 }
 
 /**
@@ -278,7 +332,9 @@ async function download(
     override?: boolean;
     onlyAudio?: boolean;
     danmu?: "none" | "xml";
+    subtitleLang?: string;
     qn?: number;
+    waitForCompletion?: boolean;
   },
   uid?: number,
 ) {
@@ -286,16 +342,36 @@ async function download(
     throw new Error(`${options.output}已存在`);
 
   const client = await createClient(uid);
+  if (options.subtitleLang && !client.auth.cookie) throw new Error("请先登录 B 站再下载字幕");
   const { ffmpegPath } = getBinPath();
   const tmpPath = getTempPath();
+  const { waitForCompletion, ...downloadOptions } = options;
   const command = await client.video.dashDownload(
-    { ...options, ffmpegBinPath: ffmpegPath, cachePath: tmpPath, disableVideo: options.onlyAudio },
+    {
+      ...downloadOptions,
+      ffmpegBinPath: ffmpegPath,
+      cachePath: tmpPath,
+      disableVideo: options.onlyAudio,
+    },
     {
       // @ts-ignore
       qn: Number(options.qn),
     },
     false,
   );
+
+  const { bvid, cid, output, subtitleLang } = options;
+  const downloadSubtitle = async () => {
+    if (!subtitleLang) return;
+    const srtPath = replaceExtName(output, ".srt");
+    if (!options.override && (await fs.pathExists(srtPath))) return;
+    await client.video.downloadSubtitle({ bvid, cid, lan: subtitleLang, output: srtPath });
+  };
+  const downloadDanmu = async () => {
+    if (!options.danmu || options.danmu === "none") return;
+    const data = await client.video.getAllDm({ bvid, cid });
+    await fs.writeFile(replaceExtName(output, ".xml"), await utils.protoBufToXml(data));
+  };
 
   const task = new BiliDownloadVideoTask(
     command,
@@ -304,23 +380,19 @@ async function download(
     },
     {
       onEnd: async () => {
-        if (options.danmu !== "none") {
-          const data = await client.video.getAllDm({ bvid: options.bvid, cid: options.cid });
-          const xmlContent = await utils.protoBufToXml(data);
-          fs.writeFile(
-            path.join(path.dirname(options.output), `${path.parse(options.output).name}.xml`),
-            xmlContent,
-          );
-        }
+        const [subtitle, danmu] = await Promise.allSettled([downloadSubtitle(), downloadDanmu()]);
+        const errors: string[] = [];
+        if (subtitle.status === "rejected") errors.push(`字幕下载失败：${subtitle.reason}`);
+        if (danmu.status === "rejected") errors.push(`弹幕下载失败：${danmu.reason}`);
+        if (errors.length) throw new Error(`视频已保存，${errors.join("，")}`);
       },
     },
   );
 
+  const completion = waitForCompletion ? promiseTask(task) : undefined;
   taskQueue.addTask(task, false);
-
-  return {
-    taskId: task.taskId,
-  };
+  if (completion) await completion;
+  return { taskId: task.taskId };
 }
 
 /**
@@ -563,8 +635,10 @@ async function biliMediaAction(
           message: options.comment,
           plat: 1,
         });
-        await sleep(5000);
-        await client.reply.top({ oid: options.aid, type: 1, action: 1, rpid: res.rpid });
+        if (options.top) {
+          await sleep(5000);
+          await client.reply.top({ oid: options.aid, type: 1, action: 1, rpid: res.rpid });
+        }
       } catch (error) {
         log.error("评论失败", error);
       }
@@ -798,6 +872,11 @@ export async function preFormatOptions(
   return { options: resultOptions, videos };
 }
 
+// 排队期间可以取消或追加分 P，审核通过后只清理最初选择且实际提交的文件。
+function getSubmittedFiles(videos: { path: string }[], submittedPaths: ReadonlySet<string>) {
+  return videos.map((video) => video.path).filter((file) => submittedPaths.has(file));
+}
+
 /**
  * 上传稿件
  */
@@ -829,7 +908,7 @@ async function addMedia(
       mediaOptions: formattedOptions,
     },
     {
-      onEnd: async (data: { aid: number; bvid: string }) => {
+      onEnd: async (data, submittedPaths) => {
         try {
           // 合集相关功能
           if (formattedOptions.seasonId) {
@@ -870,7 +949,7 @@ async function addMedia(
             uid: uid,
           });
 
-          commentQueue.once("update", (_, status, media) => {
+          commentQueue.once(`update:${data.aid}`, (status, media) => {
             biliMediaAction(
               status,
               {
@@ -879,7 +958,7 @@ async function addMedia(
                 notification: !!appConfig.get("notification")?.task?.mediaStatusCheck?.length,
                 removeOriginAfterUploadCheck:
                   extraOptions?.afterUploadDeletAction === "deleteAfterCheck",
-                files: videos.map((video) => video.path),
+                files: getSubmittedFiles(videos, submittedPaths),
                 uid: uid,
                 aid: data.aid,
               },
@@ -965,7 +1044,7 @@ export async function editMedia(
       sortParams: extraOptions?.sortParams,
     },
     {
-      onEnd: async () => {
+      onEnd: async (_data, submittedPaths) => {
         // 审核检查
         if (
           extraOptions?.forceCheck ||
@@ -974,8 +1053,7 @@ export async function editMedia(
         ) {
           const commentQueue = container.resolve("commentQueue");
           commentQueue.add({ aid: aid, uid });
-          commentQueue.once("update", (_, status, media) => {
-            console.log("审核结果", status, media);
+          commentQueue.once(`update:${aid}`, (status, media) => {
             biliMediaAction(
               status,
               {
@@ -984,7 +1062,7 @@ export async function editMedia(
                 notification: !!appConfig.get("notification")?.task?.mediaStatusCheck?.length,
                 removeOriginAfterUploadCheck:
                   extraOptions?.afterUploadDeletAction === "deleteAfterCheck",
-                files: videos.map((video) => video.path),
+                files: getSubmittedFiles(videos, submittedPaths),
                 uid: uid,
                 aid: aid,
               },
@@ -1081,6 +1159,7 @@ async function editVideoPartName(taskId: string, partName: string) {
     throw new Error("任务已结束");
   }
   task.command.title = partName;
+  task.extra = { ...task.extra, title: partName };
   task.name = `上传视频：${partName}(${path.parse(task.command.filePath).base})`;
 }
 
@@ -1305,13 +1384,13 @@ export const importUserCookie = async (uid: number, value: string) => {
 };
 
 /**
- * 更新授权
+ * 更新 TV 授权
  */
-const updateAuth = async (uid: number) => {
+const updateTvAuth = async (uid: number) => {
   const user = readUser(uid);
   if (!user) throw new Error("用户不存在");
-  if (user.platform === "Web" || !user.accessToken || !user.refreshToken) {
-    throw new Error("Web 登录账号请重新扫码更新授权");
+  if (!user.accessToken || !user.refreshToken) {
+    throw new Error("TV 登录账号缺少 token，请重新扫码更新授权");
   }
   const client = new TvQrcodeLogin();
   let data: any = await client.refresh(user.accessToken, user.refreshToken);
@@ -1335,6 +1414,71 @@ const updateAuth = async (uid: number) => {
   await writeUser(newUser);
 };
 
+const toWebCredential = (user: BiliUser): WebCredential => ({
+  SESSDATA: user.cookie.SESSDATA,
+  bili_jct: user.cookie.bili_jct,
+  DedeUserID: user.cookie.DedeUserID,
+  refresh_token: user.refreshToken!,
+  buvid3: user.cookie.buvid3,
+  buvid4: user.cookie.buvid4,
+});
+
+/**
+ * 更新 Web 授权，刷新后旧的 refresh_token 会失效
+ */
+const updateWebAuth = async (uid: number) => {
+  const user = readUser(uid);
+  if (!user) throw new Error("用户不存在");
+  if (!user.refreshToken) {
+    throw new Error("Web 登录账号缺少 refresh_token，请重新扫码更新授权");
+  }
+  const client = new WebQrcodeLogin();
+  const data = await client.refresh(toWebCredential(user));
+  if (!data.SESSDATA || !data.bili_jct || !data.DedeUserID) {
+    throw new Error("更新授权未返回完整 Cookie，请重新扫码");
+  }
+  if (Number(data.DedeUserID) !== uid) {
+    throw new Error("更新授权返回的账号与当前账号不一致");
+  }
+
+  const { expires, refresh_token, ...cookie } = data;
+  const expiresInSeconds = Number(expires);
+  await writeUser({
+    ...user,
+    rawAuth: JSON.stringify(data),
+    cookie: cookie as BiliUser["cookie"],
+    expires:
+      Number.isFinite(expiresInSeconds) && expiresInSeconds > 0 ? expiresInSeconds * 1000 : 0,
+    refreshToken: refresh_token,
+    platform: "Web",
+  });
+
+  // 授权已变更，旧的 bili_ticket 缓存不再可用
+  try {
+    statisticsService.delete(`bili_ticket_${uid}`);
+  } catch (error) {
+    log.warn("删除 bili_ticket 缓存失败", error);
+  }
+};
+
+/**
+ * 检查 Web 授权是否需要刷新，需要时刷新
+ */
+const checkWebAuth = async (user: BiliUser) => {
+  // const client = new WebQrcodeLogin();
+  // if (!(await client.checkRefresh(toWebCredential(user)))) return;
+  await updateWebAuth(user.mid);
+};
+
+/**
+ * 更新授权，Web 与 TV 账号使用各自的刷新接口
+ */
+const updateAuth = async (uid: number) => {
+  const user = readUser(uid);
+  if (!user) throw new Error("用户不存在");
+  return user.platform === "Web" ? updateWebAuth(uid) : updateTvAuth(uid);
+};
+
 // 获取cookie
 export const getCookie = (uid: number) => {
   const user = readUser(uid);
@@ -1349,22 +1493,23 @@ export const checkBiliAccountLoop = () => {
   try {
     if (!canAutoCheck) return;
     const userList = readUserList();
-    // 如果有效期小于10天更新授权
+    // 账号有效期小于10天时更新授权
     userList.forEach((user) => {
-      if (user.platform === "Web" || !user.accessToken || !user.refreshToken) return;
-      if (!user.expires) return;
-      if (user.expires - Date.now() < 10 * 24 * 60 * 60 * 1000) {
-        const tasks = taskQueue.list();
-        const runningBiliTask = tasks
-          .filter((item) => ["bili", "biliUpload"].includes(item.type))
-          .filter((item) => item.status === "running");
-        if (runningBiliTask.length) {
-          log.warn("正在上传视频，无法更新授权，请稍后再试");
-          interval = 60 * 60 * 1000; // 1小时后再检查
-          return;
-        }
-        void updateAuth(user.mid).catch(() => log.warn(`B站账号 ${user.mid} 更新授权失败`));
+      const isWeb = user.platform === "Web";
+      if (!user.refreshToken || (!isWeb && !user.accessToken)) return;
+      if (!user.expires || user.expires - Date.now() >= 10 * 24 * 60 * 60 * 1000) return;
+
+      const tasks = taskQueue.list();
+      const runningBiliTask = tasks
+        .filter((item) => ["bili", "biliUpload"].includes(item.type))
+        .filter((item) => item.status === "running");
+      if (runningBiliTask.length) {
+        log.warn("正在上传视频，无法更新授权，请稍后再试");
+        interval = 60 * 60 * 1000; // 1小时后再检查
+        return;
       }
+      const update = isWeb ? checkWebAuth(user) : updateTvAuth(user.mid);
+      void update.catch(() => log.warn(`B站账号 ${user.mid} 更新授权失败`));
     });
   } catch (e) {
     console.log("检查授权失败", e);
@@ -1489,6 +1634,8 @@ export async function getStaffRemaining(uid: number) {
 }
 
 export const biliApi = {
+  resolveShortURL,
+  getRoomIdFromURL,
   getArchives,
   checkTag,
   searchTopic,
@@ -1502,6 +1649,9 @@ export const biliApi = {
   searchStaffUser,
   getStaffRemaining,
   getArchiveDetail,
+  getSeriesInfo,
+  getSeriesVideos,
+  getSeasons,
   download,
   getSessionId,
   getPlatformArchiveDetail,
@@ -1514,6 +1664,8 @@ export const biliApi = {
   addWebUser,
   importUserCookie,
   updateAuth,
+  updateWebAuth,
+  updateTvAuth,
   getCookie,
   getBuvidConf,
   getRoomInfo,
@@ -1524,6 +1676,7 @@ export const biliApi = {
   editVideoPartName,
   queryVideoStatus,
   getPlayUrl,
+  getVideoSubtitles,
   readUser,
   writeUser,
 };

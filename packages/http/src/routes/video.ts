@@ -21,7 +21,7 @@ router.post("/parse", async (ctx) => {
   if (!url) {
     throw new Error("url is required");
   }
-  url = url.trim();
+  url = await biliApi.resolveShortURL(url.trim());
   ctx.body = await parseVideo({ url });
 });
 
@@ -93,15 +93,22 @@ router.get("/sub/list", async (ctx) => {
   const res = videoSub.list();
   ctx.body = res;
 });
+router.get("/sub/status", async (ctx) => {
+  ctx.body = videoSub.getStatus();
+});
 router.post("/sub/check", async (ctx) => {
   const data = ctx.request.body;
   const res = await videoSub.check(data.id);
   ctx.body = res;
 });
+router.post("/sub/checkAll", async (ctx) => {
+  ctx.body = { started: videoSub.startCheckAll() };
+});
 
 async function parseVideo({
   url,
 }: VideoAPI["parseVideo"]["Args"]): Promise<VideoAPI["parseVideo"]["Resp"]> {
+  const liveId = biliApi.getRoomIdFromURL(url);
   if (url.includes("v.douyu.com/show")) {
     const douyuMatch = url.match(/show\/([A-Za-z0-9]+)/);
     if (!douyuMatch) {
@@ -156,8 +163,7 @@ async function parseVideo({
         };
       }),
     };
-  } else if (/https?:\/\/live.bilibili.com\/\d+/.test(url)) {
-    const liveId = path.basename(new URL(url).pathname);
+  } else if (liveId) {
     const user = await biliApi.getRoomInfo(Number(liveId));
     const data = await biliApi.getSliceList(Number(user.uid));
     return {
@@ -180,12 +186,17 @@ async function parseVideo({
       }),
     };
   } else if (url.includes("bilibili")) {
-    const bvid = extractBVNumber(url);
-    if (!bvid) {
+    const videoId = url.match(/\/(BV[A-Za-z0-9]+|av\d+)/)?.[1];
+    if (!videoId) {
       throw new Error("请输入正确的b站视频链接");
     }
-    const data = await biliApi.getArchiveDetail(bvid);
-    const res = await biliApi.getPlayUrl(bvid, data.View.pages[0].cid);
+    const data = await biliApi.getArchiveDetail(videoId);
+    const bvid = data.View.bvid;
+    const cids = data.View.pages.map((page) => page.cid);
+    const [res, subtitles] = await Promise.all([
+      biliApi.getPlayUrl(bvid, cids[0]),
+      biliApi.getVideoSubtitles(bvid, cids),
+    ]);
     const resolutions: {
       value: string;
       label: string;
@@ -209,6 +220,7 @@ async function parseVideo({
           name: item.part,
           partId: item.cid.toString(),
           isEditing: false,
+          subtitles: subtitles.get(item.cid),
           extra: { bvid: bvid },
         };
       }),
@@ -374,6 +386,7 @@ async function downloadVideo(options: VideoAPI["downloadVideo"]["Args"]) {
       output: filepath,
       override: options.override,
       onlyAudio: options.onlyAudio,
+      subtitleLang: options.subtitleLang,
       danmu: options.danmu,
       qn: options.resolution === "highest" ? undefined : Number(options.resolution),
     });
@@ -414,16 +427,6 @@ async function downloadVideo(options: VideoAPI["downloadVideo"]["Args"]) {
     }
   } else {
     throw new Error("暂不支持该平台");
-  }
-}
-
-function extractBVNumber(videoUrl: string): string | null {
-  const bvMatch = videoUrl.match(/\/BV([A-Za-z0-9]+)/);
-
-  if (bvMatch && bvMatch[1]) {
-    return `BV${bvMatch[1]}`;
-  } else {
-    return null;
   }
 }
 

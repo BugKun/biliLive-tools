@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Client, Common, TvQrcodeLogin } from "@renmu/bili-api";
+import { Client, Common, TvQrcodeLogin, WebQrcodeLogin } from "@renmu/bili-api";
 import { appConfig } from "../../src/config.js";
+import { statisticsService } from "../../src/db/index.js";
 import { biliApi, checkBiliAccountLoop } from "../../src/task/bili.js";
 import { taskQueue } from "../../src/task/task.js";
 import { parseWebLogin } from "../../src/biliLogin.js";
@@ -8,16 +9,16 @@ import type { BiliUser } from "@biliLive-tools/types";
 
 vi.mock("../../src/db/index.js", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../src/db/index.js")>()),
-  statisticsService: { query: vi.fn(), addOrUpdate: vi.fn() },
+  statisticsService: { query: vi.fn(), addOrUpdate: vi.fn(), delete: vi.fn() },
 }));
 
-const webUser = (): BiliUser => ({
+const webUser = (days = 1): BiliUser => ({
   ...parseWebLogin({
     DedeUserID: "123",
     SESSDATA: "session",
     bili_jct: "csrf",
   }),
-  expires: Date.now() + 86400000,
+  expires: Date.now() + days * 86400000,
 });
 const tvData = () => ({
   mid: 456,
@@ -82,11 +83,90 @@ describe("Web / TV 账号授权兼容", () => {
     expect(biliApi.getCookie(123).SESSDATA).toBe(original.cookie.SESSDATA);
   });
 
-  it("Web 账号手动刷新提示重新扫码，自动检查跳过 TV 刷新接口", async () => {
-    const refresh = vi.spyOn(TvQrcodeLogin.prototype, "refresh");
+  it("Web 账号缺少 refresh_token 时提示重新扫码，自动检查跳过刷新接口", async () => {
+    const tvRefresh = vi.spyOn(TvQrcodeLogin.prototype, "refresh");
+    const webRefresh = vi.spyOn(WebQrcodeLogin.prototype, "refresh");
     await biliApi.writeUser(webUser());
     await expect(biliApi.updateAuth(123)).rejects.toThrow("重新扫码");
     checkBiliAccountLoop();
+    expect(tvRefresh).not.toHaveBeenCalled();
+    expect(webRefresh).not.toHaveBeenCalled();
+  });
+
+  it("Web 账号剩余 120 天时仍可手动刷新授权并保存新凭证", async () => {
+    await biliApi.writeUser({ ...webUser(120), refreshToken: "old-refresh" });
+    const refresh = vi.spyOn(WebQrcodeLogin.prototype, "refresh").mockResolvedValue({
+      DedeUserID: "123",
+      SESSDATA: "new-session",
+      bili_jct: "new-csrf",
+      expires: String(Math.floor(Date.now() / 1000) + 86400),
+      refresh_token: "new-refresh",
+    } as any);
+
+    await biliApi.updateAuth(123);
+
+    expect(refresh).toHaveBeenCalledWith({
+      SESSDATA: "session",
+      bili_jct: "csrf",
+      DedeUserID: "123",
+      refresh_token: "old-refresh",
+      buvid3: undefined,
+      buvid4: undefined,
+    });
+    expect(biliApi.readUser(123)).toMatchObject({
+      platform: "Web",
+      refreshToken: "new-refresh",
+      cookie: { SESSDATA: "new-session", bili_jct: "new-csrf", DedeUserID: "123" },
+    });
+    expect(biliApi.readUser(123)?.expires).toBeGreaterThan(Date.now());
+    expect(statisticsService.delete).toHaveBeenCalledWith("bili_ticket_123");
+  });
+
+  it.each([
+    { label: "剩余 120 天", days: 120 },
+    { label: "恰好剩余 10 天", days: 10 },
+    { label: "有效期未知", days: null },
+  ])("Web 账号$label时跳过自动检查和刷新", async ({ days }) => {
+    const user = days === null ? { ...webUser(), expires: 0 } : webUser(days);
+    await biliApi.writeUser({ ...user, refreshToken: "old-refresh" });
+    const checkRefresh = vi.spyOn(WebQrcodeLogin.prototype, "checkRefresh").mockResolvedValue(true);
+    const refresh = vi.spyOn(WebQrcodeLogin.prototype, "refresh").mockRejectedValue(new Error());
+
+    checkBiliAccountLoop();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(checkRefresh).not.toHaveBeenCalled();
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("Web 账号剩余不足 10 天时跳过 checkRefresh 直接刷新授权", async () => {
+    await biliApi.writeUser({ ...webUser(), refreshToken: "old-refresh" });
+    const checkRefresh = vi
+      .spyOn(WebQrcodeLogin.prototype, "checkRefresh")
+      .mockResolvedValue(false);
+    const refresh = vi.spyOn(WebQrcodeLogin.prototype, "refresh").mockResolvedValue({
+      DedeUserID: "123",
+      SESSDATA: "new-session",
+      bili_jct: "new-csrf",
+      refresh_token: "new-refresh",
+    } as any);
+
+    checkBiliAccountLoop();
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(checkRefresh).not.toHaveBeenCalled();
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(biliApi.readUser(123)?.refreshToken).toBe("new-refresh");
+  });
+
+  it("关闭账号自动检查后，即将到期的 Web 账号也不自动刷新", async () => {
+    await biliApi.writeUser({ ...webUser(), refreshToken: "old-refresh" });
+    vi.mocked(appConfig.get).mockReturnValue({ accountAutoCheck: false } as any);
+    const refresh = vi.spyOn(WebQrcodeLogin.prototype, "refresh").mockRejectedValue(new Error());
+
+    checkBiliAccountLoop();
+    await vi.advanceTimersByTimeAsync(0);
+
     expect(refresh).not.toHaveBeenCalled();
   });
 

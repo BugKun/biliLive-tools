@@ -4,6 +4,10 @@ import { assert } from "./utils.js";
 const requester = axios.create({
   timeout: 10e3,
   // 通过 HTTP_PROXY / HTTPS_PROXY 环境变量走代理
+  headers: {
+    Referer: "https://live.bilibili.com/",
+    Origin: "https://live.bilibili.com",
+  },
 });
 
 interface BilibiliResp<T = unknown> {
