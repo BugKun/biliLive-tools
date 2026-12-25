@@ -119,6 +119,12 @@ export default class RecorderConfig {
           } else {
             return undefined;
           }
+        } else if (key === "validateQuality") {
+          if (setting.providerId === "DouYin") {
+            return get(globalConfig, "douyin.validateQuality");
+          } else {
+            return undefined;
+          }
         } else if (key === "proxy") {
           if (setting.providerId === "TikTok") {
             return get(globalConfig, "tiktok.proxy");
@@ -258,6 +264,7 @@ export default class RecorderConfig {
       source: getValue("source") ?? "auto",
       formatPriorities: formatPriorities,
       doubleScreen: getValue("doubleScreen"),
+      validateQuality: getValue("validateQuality") ?? false,
       sourcePriorities: sourcePriorities,
       api: api,
       proxy: getValue("proxy"),

@@ -128,6 +128,7 @@ export type UpdateRecorderArgs = Pick<
   | "cookie"
   | "proxy"
   | "doubleScreen"
+  | "validateQuality"
   | "onlyAudio"
   | "useServerTimestamp"
   | "handleTime"

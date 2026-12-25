@@ -271,6 +271,36 @@ describe("RecorderConfig", () => {
       });
     });
 
+    describe("抖音校验流画质：validateQuality", () => {
+      it.each([
+        { globalValue: true, localValue: false, follow: true, expected: true },
+        { globalValue: true, localValue: false, follow: false, expected: false },
+        { globalValue: false, localValue: true, follow: false, expected: true },
+        { globalValue: undefined, localValue: undefined, follow: true, expected: false },
+      ])("全局 $globalValue，独立 $localValue，跟随 $follow", (testCase) => {
+        mockAppConfig.get.mockImplementation((key: string) => {
+          if (key === "recorder") {
+            return { douyin: { validateQuality: testCase.globalValue } };
+          }
+          if (key === "recorders") {
+            return [
+              {
+                id: "douyin",
+                providerId: "DouYin",
+                channelId: "123",
+                validateQuality: testCase.localValue,
+                noGlobalFollowFields: testCase.follow ? [] : ["validateQuality"],
+              },
+            ];
+          }
+          return null;
+        });
+
+        const result = recorderConfig.get("douyin");
+        expect(result?.validateQuality).toBe(testCase.expected);
+      });
+    });
+
     it("应该返回 null 当找不到对应的录制器配置时", () => {
       const result = recorderConfig.get("non_existent_id");
       expect(result).toBeNull();

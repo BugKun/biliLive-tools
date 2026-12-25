@@ -63,6 +63,8 @@ export async function getStream(
     auth?: string;
     formatPriorities?: Array<"flv" | "hls">;
     doubleScreen?: boolean;
+    /** 校验接口返回的流画质，不符合的流将被丢弃 */
+    validateQuality?: boolean;
     api?: APIType;
     uid?: string | number;
     // 是否为电台直播
@@ -102,6 +104,28 @@ export async function getStream(
     opts.formatPriorities || ["flv", "hls"],
     opts.preferAlternativeStream,
   );
+
+  // 画质校验：接口返回的流地址实际档位与 quality 不符时（如 web 接口把 origin 降级为 hd），
+  // 将流从候选列表中删除，后续仍按原有的画质匹配/重试逻辑处理
+  if (opts.validateQuality) {
+    const removedQualities = new Set<string>();
+    const validStreams = sources.streams.filter((stream) => {
+      const streamUrl = formatPriorities.map((format) => stream[format]).find(Boolean);
+      const valid = isStreamQualityValid(stream.quality, streamUrl);
+      if (valid === false) {
+        removedQualities.add(stream.quality);
+        console.warn(
+          `[DouYin] 画质校验：丢弃 ${stream.quality} 流（流地址为 ${getStreamQualityTag(streamUrl)} 档）`,
+        );
+        return false;
+      }
+      return true;
+    });
+    if (removedQualities.size > 0) {
+      sources.streams = validStreams;
+      info.streams = info.streams.filter((stream) => !removedQualities.has(stream.key));
+    }
+  }
 
   // 查找指定质量的流
   let targetStream = sources.streams.find((s) => s.quality === opts.quality);
@@ -163,4 +187,37 @@ export function getFormatPriorities(
   }
 
   return [formatPriorities[1], formatPriorities[0]];
+}
+
+/** 抖音各画质档位在流地址中的标识（ao、real_origin 无法从地址中区分，不参与校验） */
+const qualityUrlTags: Record<string, string> = {
+  origin: "or4",
+  uhd: "uhd",
+  hd: "hd",
+  sd: "sd",
+  ld: "ld",
+  md: "md",
+};
+
+/**
+ * 从流地址中提取画质档位标识，如 _or4.flv、_hd/index.m3u8
+ * 无法识别时返回 null
+ */
+export function getStreamQualityTag(url: string | undefined): string | null {
+  if (!url) return null;
+  const path = url.split("?")[0].split("#")[0];
+  const match = path.match(/_(or4|uhd|hd|sd|ld|md)(?=\.|\/)/i);
+  return match ? match[1].toLowerCase() : null;
+}
+
+/**
+ * 校验流地址是否符合该画质档位
+ * @returns true 匹配，false 不匹配，null 无法判断（不删除该流）
+ */
+export function isStreamQualityValid(quality: string, url: string | undefined): boolean | null {
+  const expectedTag = qualityUrlTags[quality];
+  if (!expectedTag) return null;
+  const actualTag = getStreamQualityTag(url);
+  if (!actualTag) return null;
+  return actualTag === expectedTag;
 }

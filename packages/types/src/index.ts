@@ -78,6 +78,7 @@ export const recorderNoGlobalFollowFields: Array<
   "cookieMode",
   "proxy",
   "doubleScreen",
+  "validateQuality",
   "useServerTimestamp",
 ];
 
@@ -435,6 +436,8 @@ interface DouyinRecorderConfig extends RecorderCheckConfig {
   formatName: FormatName;
   /** 是否使用双屏直播流 */
   doubleScreen: boolean;
+  /** 是否校验接口返回的流画质，开启后会丢弃与所选画质不符的流 */
+  validateQuality: boolean;
   /** 接口类型 */
   api: "web" | "webHTML" | "mobile" | "userHTML" | "balance" | "random";
 }
@@ -597,6 +600,8 @@ export interface Recorder {
   proxy?: string;
   /** 是否使用双屏直播流 */
   doubleScreen?: boolean;
+  /** 是否校验抖音接口返回的流画质 */
+  validateQuality?: boolean;
   /** 流格式优先级 */
   // formatPriorities: Array<"flv" | "hls">;
   /** 只录制音频 */
