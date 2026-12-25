@@ -555,6 +555,21 @@
             <n-form-item>
               <template #label>
                 <Tip
+                  :text="textInfo.douyin.validateQuality.text"
+                  :tip="textInfo.douyin.validateQuality.tip"
+                ></Tip>
+              </template>
+              <n-switch
+                v-model:value="config.validateQuality"
+                :disabled="globalFieldsObj.validateQuality"
+              />
+              <n-checkbox v-model:checked="globalFieldsObj.validateQuality" class="global-checkbox"
+                >全局</n-checkbox
+              >
+            </n-form-item>
+            <n-form-item>
+              <template #label>
+                <Tip
                   :text="textInfo.common.titleKeywords.text"
                   :tip="textInfo.common.titleKeywords.tip"
                 ></Tip>
@@ -937,6 +952,7 @@ const globalFieldsObj = ref<Record<NonNullable<Recorder["noGlobalFollowFields"]>
     cookieMode: true,
     proxy: true,
     doubleScreen: true,
+    validateQuality: true,
     useServerTimestamp: true,
     debugLevel: true,
     api: true,
@@ -1069,6 +1085,7 @@ const initGlobalFields = () => {
     cookieMode: !(config.value?.noGlobalFollowFields ?? []).includes("cookieMode"),
     proxy: !(config.value?.noGlobalFollowFields ?? []).includes("proxy"),
     doubleScreen: !(config.value?.noGlobalFollowFields ?? []).includes("doubleScreen"),
+    validateQuality: !(config.value?.noGlobalFollowFields ?? []).includes("validateQuality"),
     useServerTimestamp: !(config.value?.noGlobalFollowFields ?? []).includes("useServerTimestamp"),
     debugLevel: !(config.value?.noGlobalFollowFields ?? []).includes("debugLevel"),
     api: !(config.value?.noGlobalFollowFields ?? []).includes("api"),
@@ -1195,6 +1212,9 @@ watch(
     }
     if (val.doubleScreen) {
       config.value.doubleScreen = appConfig.value.recorder.douyin.doubleScreen;
+    }
+    if (val.validateQuality) {
+      config.value.validateQuality = appConfig.value.recorder.douyin.validateQuality;
     }
     if (val.useServerTimestamp) {
       config.value.useServerTimestamp = appConfig.value.recorder.useServerTimestamp;

@@ -38,6 +38,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
     availableStreams: [],
     availableSources: [],
     qualityRetry: opts.qualityRetry ?? 0,
+    validateQuality: opts.validateQuality ?? false,
     useServerTimestamp: opts.useServerTimestamp ?? true,
     cookieMode: opts.cookieMode ?? "all",
     state: "idle",
@@ -114,6 +115,7 @@ function createRecorder(opts: RecorderCreateOpts): Recorder {
         auth: this.cookieMode === "danma" ? undefined : this.auth,
         formatPriorities: this.formatPriorities,
         doubleScreen: this.doubleScreen,
+        validateQuality: this.validateQuality,
         api: this.api as APIType,
         uid: this.uid,
       });
@@ -219,6 +221,7 @@ const checkLiveStatusAndRecord: Recorder["checkLiveStatusAndRecord"] = async fun
       auth: this.cookieMode === "danma" ? undefined : this.auth,
       formatPriorities: this.formatPriorities,
       doubleScreen: this.doubleScreen,
+      validateQuality: this.validateQuality,
       api: this.api as APIType,
       uid: this.uid,
       isLiveRadio: isLiveRadio,

@@ -638,6 +638,15 @@
             </template>
             <n-switch v-model:value="config.recorder.douyin.doubleScreen" />
           </n-form-item>
+          <n-form-item>
+            <template #label>
+              <Tip
+                :text="textInfo.douyin.validateQuality.text"
+                :tip="textInfo.douyin.validateQuality.tip"
+              ></Tip>
+            </template>
+            <n-switch v-model:value="config.recorder.douyin.validateQuality" />
+          </n-form-item>
 
           <div class="divider"></div>
           <n-form-item>
